@@ -140,7 +140,7 @@ func TestLoginTargetFailsWhenSessionsCannotBeListed(t *testing.T) {
 		tools:     NewTools(e),
 	}
 
-	_, _, _, err := ns.loginTarget("vol-1")
+	_, _, _, err := ns.loginTarget("vol-1", nil, new(bool))
 	wantCode(t, err, codes.Internal)
 	if len(e.ran) != 1 {
 		t.Errorf("expected nothing but the session listing, ran: %v", e.ran)

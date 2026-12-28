@@ -27,11 +27,16 @@ type recordingExecutor struct {
 	sessionOutput string
 	// defaultOutput is what every other command prints.
 	defaultOutput string
+	// onCommand, if set, is called with each command as it is started.
+	onCommand func(line string)
 }
 
 func (e *recordingExecutor) Command(cmd string, args ...string) utilexec.Cmd {
 	line := strings.TrimSpace(cmd + " " + strings.Join(args, " "))
 	e.ran = append(e.ran, line)
+	if e.onCommand != nil {
+		e.onCommand(line)
+	}
 
 	out := e.defaultOutput
 	if cmd == "iscsiadm" && len(args) >= 2 && args[0] == "-m" && args[1] == "session" {
@@ -159,6 +164,49 @@ func TestLogoutTreatsNoActiveSessionsAsEmpty(t *testing.T) {
 	}
 	if e.find("-o delete") < 0 {
 		t.Errorf("expected the node record to be removed, ran: %v", e.ran)
+	}
+}
+
+func TestLogoutFailsWhenTheSessionCannotBeEnded(t *testing.T) {
+	e := &recordingExecutor{sessionOutput: sessionLine(testIqn), fail: "--logout"}
+	if err := newTestInitiator(e).logout(testIqn); err == nil {
+		t.Fatal("expected the failed logout to be reported")
+	}
+	if e.find("-o delete") >= 0 {
+		t.Errorf("the record must outlive a logout that failed, ran: %v", e.ran)
+	}
+}
+
+// Having no records is the state a delete is after, as when the login never got
+// as far as creating one. Any other failure is for the caller to weigh.
+func TestDeletingNodeRecordsReportsOnlyRealFailures(t *testing.T) {
+	for name, tt := range map[string]struct {
+		e       *recordingExecutor
+		wantErr bool
+	}{
+		"exit status 21": {&recordingExecutor{fail: "-o delete", failStatus: 21}, false},
+		"message alone":  {&recordingExecutor{fail: "-o delete", failStatus: 1, failOutput: "iscsiadm: No records found"}, false},
+		"other failure":  {&recordingExecutor{fail: "-o delete"}, true},
+	} {
+		tools := NewTools(tt.e)
+		if err := tools.iscsiadm_delete_node(testIqn); (err != nil) != tt.wantErr {
+			t.Errorf("%s: got %v, want an error: %v", name, err, tt.wantErr)
+		}
+	}
+}
+
+// With no target name iscsiadm acts on every target on the node.
+func TestIscsiadmIsNeverAskedToActOnNoTarget(t *testing.T) {
+	e := &recordingExecutor{}
+	tools := NewTools(e)
+	if err := tools.iscsiadm_delete_node(""); err == nil {
+		t.Error("expected the delete of an empty target to be refused")
+	}
+	if err := tools.iscsiadm_logout(""); err == nil {
+		t.Error("expected the logout of an empty target to be refused")
+	}
+	if len(e.ran) != 0 {
+		t.Errorf("expected iscsiadm not to be run, ran: %v", e.ran)
 	}
 }
 

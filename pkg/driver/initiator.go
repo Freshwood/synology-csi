@@ -154,6 +154,10 @@ func (t *tools) iscsiadm_update_node_startup(iqn, portal string) error {
 }
 
 func (t *tools) iscsiadm_logout(iqn string) error {
+	// Without a target name iscsiadm logs out of every target on the node.
+	if iqn == "" {
+		return errors.New("refusing to log out without a target name")
+	}
 	cmd := t.iscsiadm(
 		"-m", "node",
 		"--targetname", iqn,
@@ -174,13 +178,24 @@ func (t *tools) iscsiadm_logout(iqn string) error {
 // for every portal the DSM reports for the target, not only the one that gets
 // logged in to, and the target belongs to this one volume: none of them has a
 // use once it is detached.
+//
+// A target with no records is not an error: there is nothing left to remove.
 func (t *tools) iscsiadm_delete_node(iqn string) error {
+	// A delete with no target name is a delete of every record on the node.
+	if iqn == "" {
+		return errors.New("refusing to delete node records without a target name")
+	}
 	cmd := t.iscsiadm(
 		"-m", "node",
 		"--targetname", iqn,
 		"-o", "delete")
-	if _, err := cmd.CombinedOutput(); err != nil {
-		return err
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		exitErr, ok := err.(utilexec.ExitError)
+		if (ok && exitErr.ExitStatus() == 21) || strings.Contains(string(out), "No records found") {
+			return nil
+		}
+		return fmt.Errorf("%s (%w)", strings.TrimSpace(string(out)), err)
 	}
 	return nil
 }
@@ -250,22 +265,24 @@ func (t *tools) listSessionsByIqn(targetIqn string) (matchedSessions []iscsiSess
 	return matchedSessions, nil
 }
 
-func (d *initiatorDriver) login(targetIqn string, portal string) error {
+// login logs the node in to the target through the portal, unless it is already.
+// opened is whether this call made a session.
+func (d *initiatorDriver) login(targetIqn string, portal string) (opened bool, err error) {
 	if exists, err := d.tools.hasSession(targetIqn, portal); err != nil {
-		return err
+		return false, err
 	} else if exists {
 		log.Infof("Session[%s] already exists.", targetIqn)
-		return nil
+		return false, nil
 	}
 
 	if err := d.tools.iscsiadm_discovery(portal); err != nil {
 		log.Errorf("Failed to discover portal [%s]: %v", portal, err)
-		return err
+		return false, err
 	}
 
 	if err := d.tools.iscsiadm_login(targetIqn, portal); err != nil {
 		log.Errorf("Failed in login of the target: %v", err)
-		return err
+		return false, err
 	}
 
 	if err := d.tools.iscsiadm_update_node_startup(targetIqn, portal); err != nil {
@@ -274,7 +291,7 @@ func (d *initiatorDriver) login(targetIqn string, portal string) error {
 
 	log.Infof("Login target portal [%s], iqn [%s].", portal, targetIqn)
 
-	return nil
+	return true, nil
 }
 
 // logout ends every session of the target, whichever portals they are on, and
